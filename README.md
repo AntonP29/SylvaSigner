@@ -32,7 +32,25 @@ throttle uploads per IP and often refuse the Worker's shared Cloudflare IPs
 This action is separate from local signing and requires explicit
 user confirmation.
 
-Made by [AntonP29](https://github.com/AntonP29). Project status: `September 29, 2026`.
+Made by [AntonP29](https://github.com/AntonP29). Project status: `December 10, 2026`.
+
+## What's New
+
+- **AirDrop to iPhone (macOS):** after signing, Mac browsers that can share files show an
+  `AirDrop to iPhone` button that sends the signed IPA through the system share sheet
+  without downloading it first.
+- **Direct Litterbox uploads:** signed IPAs now upload straight from the browser to
+  Litterbox, the same way the Litterbox website does, with the Worker kept as a one-time
+  fallback. This fixes uploads failing with `HTTP 500` or `Invalid uploader` when the
+  hosts refused the Worker's shared Cloudflare IPs.
+- **Clearer upload errors:** `Invalid uploader` refusals explain the per-IP limit (and
+  suggest Litterbox for Catbox backups), and host firewall pages are summarized as
+  `HTTP <status> (<title>)` instead of raw HTML.
+- **Catbox size cap:** Catbox backups are limited to the Worker's 100 MB request limit,
+  with room reserved for multipart overhead, and are rejected before any upload starts.
+- **More reliable mobile uploads:** measured progress on iPhone/iPad, stalled uploads
+  stop on an idle deadline instead of spinning, retries restart the progress bar at 0%,
+  and a stalled Palera manifest probe falls back to the Sylva manifest.
 
 ## Features
 
