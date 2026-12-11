@@ -60,7 +60,8 @@ import {
   fetchSignedNexCerts,
   type NexCertEntry,
 } from '@/public-certs'
-import { saveOutput, signIpa } from '@/zsign-api'
+import { canShareOutput, isMacDesktopBrowser, saveOutput, shareOutput, signIpa } from '@/zsign-api'
+import { AirDropIcon } from '@/components/airdrop-icon'
 import { sylvaProxyBaseUrl } from '@/install-api'
 import type { OutputFile, SignIpaOptions, ZsignProgress } from '@/types'
 import { cn } from '@/lib/utils'
@@ -1301,6 +1302,10 @@ function SignerApp({ mobileMode = false }: { mobileMode?: boolean }) {
   const canSign = Boolean(ipa[0] && (p12[0] || cachedCertInfo?.p12) && (profiles.length || cachedCertInfo?.profiles.length)) && state !== 'signing'
   const hasCache = Boolean(cachedCertInfo?.p12 || cachedCertInfo?.profiles.length || cachedCertInfo?.password)
   const firstOutput = outputs.find((output) => output.name.toLowerCase().endsWith('.ipa')) ?? outputs[0]
+  const canAirDrop = React.useMemo(
+    () => Boolean(firstOutput) && isMacDesktopBrowser() && canShareOutput(firstOutput!),
+    [firstOutput],
+  )
   const certificateBundleId = profileMetadata.find((profile) => profile.bundleId)?.bundleId
 
   React.useEffect(() => {
@@ -1815,6 +1820,18 @@ function SignerApp({ mobileMode = false }: { mobileMode?: boolean }) {
     if (!firstOutput) return
     saveOutput(firstOutput)
     addLog('success', `Download started: ${firstOutput.name}`)
+  }
+
+  const handleAirDrop = async () => {
+    if (!firstOutput) return
+    try {
+      const shared = await shareOutput(firstOutput)
+      addLog(shared ? 'success' : 'info', shared
+        ? `Shared ${firstOutput.name}. On the iPhone, accept the AirDrop and open it in your installer app.`
+        : 'AirDrop share cancelled.')
+    } catch (error) {
+      addLog('error', `Could not open the share sheet: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   const handleClear = () => {
@@ -2332,6 +2349,19 @@ function SignerApp({ mobileMode = false }: { mobileMode?: boolean }) {
                   {directInstallOnDevice ? 'Install on iPhone' : 'Install QR'}
                 </Button>
               </AnimateIcon>
+              {canAirDrop && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleAirDrop()}
+                  title="Send the signed IPA to your iPhone with AirDrop, without downloading it first"
+                  className="gap-2 border-emerald-500/30 bg-background/70 text-foreground hover:bg-background"
+                  data-testid="airdrop-button"
+                >
+                  <AirDropIcon size={16} className="text-sky-500" />
+                  AirDrop to iPhone
+                </Button>
+              )}
             </div>
           )}
 

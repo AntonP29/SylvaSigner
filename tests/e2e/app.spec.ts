@@ -162,7 +162,7 @@ test("parses only currently signed NexCerts enterprise certificates", () => {
   });
 });
 
-test("uploads small signed IPAs through the Sylva proxy", async () => {
+test("uploads signed IPAs directly to Litterbox from the browser", async () => {
   const runtime = globalThis as typeof globalThis & {
     navigator: Navigator;
     XMLHttpRequest: typeof XMLHttpRequest;
@@ -209,7 +209,7 @@ test("uploads small signed IPAs through the Sylva proxy", async () => {
       type: "application/zip",
       data: new Blob(["test"])
     });
-    expect(opened).toBe("POST https://sylvacors.antonp29.dev/litterbox");
+    expect(opened).toBe("POST https://litterbox.catbox.moe/resources/internals/api.php");
     expect(result).toBe("https://litter.catbox.moe/mobile-test.ipa");
     expect(sentForm).toBeInstanceOf(FormData);
     expect((sentForm?.get("fileToUpload") as File).name).toBe("test.ipa");
@@ -682,7 +682,8 @@ test.describe("mobile availability", () => {
         open(_method: string, url: string) { this.url = url; }
         abort() {} // Reproduce a browser that never dispatches the abort event.
         send() {
-          if (this.url.includes("sylvacors")) {
+          // The direct Litterbox upload fails; the Worker fallback is the retry.
+          if (this.url.includes("litterbox.catbox.moe")) {
             queueMicrotask(() => this.upload.onprogress?.({ lengthComputable: true, loaded: 4, total: 4 }));
             setTimeout(() => this.onerror?.(), 1500);
           } else {
@@ -1086,4 +1087,66 @@ test("uses the low-copy native zsign pipeline for mobile compatibility", async (
   await archive.close();
   expect(entries.some((entry) => entry.filename === "Payload/")).toBe(true);
   expect(entries.some((entry) => entry.filename.endsWith("Info.plist"))).toBe(true);
+});
+
+test.describe("AirDrop on macOS", () => {
+  test.use({
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15",
+    hasTouch: false
+  });
+
+  for (const shareable of [true, false]) test(shareable
+    ? "shares the signed IPA through the system share sheet without downloading"
+    : "hides AirDrop when the browser cannot share files", async ({ page }) => {
+    await page.addInitScript((shareable) => {
+      const RealWorker = window.Worker;
+      window.Worker = class extends EventTarget {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super();
+          if (!String(url).includes("zsign-worker")) return new RealWorker(url, options);
+        }
+        terminate() {}
+        postMessage(message: { id: number }) {
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", {
+            data: { id: message.id, type: "done", ok: true, result: {
+              exitCode: 0, logs: [], outputs: [{
+                path: "/output/test.ipa", name: "test.ipa", type: "application/zip", data: new Blob(["signed"])
+              }]
+            } }
+          })));
+        }
+      } as unknown as typeof Worker;
+      const shared: Array<{ name: string; type: string; size: number }> = [];
+      (window as unknown as { shared: typeof shared }).shared = shared;
+      Object.defineProperty(navigator, "canShare", { configurable: true, value: () => shareable });
+      Object.defineProperty(navigator, "share", { configurable: true, value: async (data: ShareData) => {
+        for (const file of data.files ?? []) shared.push({ name: file.name, type: file.type, size: file.size });
+      } });
+      (window as unknown as { downloads: number }).downloads = 0;
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) (window as unknown as { downloads: number }).downloads++;
+        else click.call(this);
+      };
+    }, shareable);
+    const { p12Bytes, profile } = syntheticSigningFiles();
+    const ipa = await syntheticIpa();
+    await page.goto("/");
+    await page.setInputFiles("#ipa", { name: "Test.ipa", mimeType: "application/zip", buffer: Buffer.from(ipa) });
+    await page.setInputFiles("#p12", { name: "test.p12", mimeType: "application/x-pkcs12", buffer: p12Bytes });
+    await page.setInputFiles("#profiles", { name: "test.mobileprovision", mimeType: "application/octet-stream", buffer: profile });
+    await page.locator("#cert-password").fill("sylva-test");
+    await page.getByRole("button", { name: "Sign IPA" }).click();
+    await expect(page.getByText("Signing complete")).toBeVisible();
+    const airdrop = page.getByRole("button", { name: "AirDrop to iPhone" });
+    if (!shareable) {
+      await expect(airdrop).toHaveCount(0);
+      return;
+    }
+    await airdrop.click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { shared: unknown[] }).shared))
+      .toEqual([{ name: "test.ipa", type: "application/octet-stream", size: 6 }]);
+    expect(await page.evaluate(() => (window as unknown as { downloads: number }).downloads)).toBe(0);
+    await expect(page.getByTestId("signing-console")).toContainText("accept the AirDrop");
+  });
 });

@@ -21,12 +21,14 @@ profile, password, injected dylibs, and signed output are processed on the user'
 
 An optional post-sign installation flow can temporarily upload **only the signed IPA**
 to [Litterbox](https://litterbox.catbox.moe/) or permanently backup to [Catbox](https://catbox.moe/) and generate an iOS installation manifest
-through Palera, with the Sylva Cloudflare Worker retained as an automatic backup. Small
-uploads are relayed through the Worker, with upload progress on desktop and iPhone/iPad.
-The Worker supports the required CORS preflight. Small uploads retry once through the
-Worker's alternate hostname if the first attempt fails; larger Litterbox uploads use the direct
-browser-to-host path. Catbox backups are limited to the Worker's 100 MB request limit,
-with space reserved for multipart overhead, and always use the Worker.
+through Palera, with the Sylva Cloudflare Worker retained as an automatic backup.
+Litterbox uploads go directly from the browser to Litterbox (which allows CORS), with
+upload progress on desktop and iPhone/iPad, and fall back once to the Worker for small
+uploads if the direct attempt fails. Catbox sends no CORS headers, so Catbox backups always
+use the Worker, retry once through its alternate hostname, and are limited to the Worker's
+100 MB request limit with space reserved for multipart overhead. Catbox and Litterbox
+throttle uploads per IP and often refuse the Worker's shared Cloudflare IPs
+(`Invalid uploader`); Sylva then explains the refusal and suggests Litterbox.
 This action is separate from local signing and requires explicit
 user confirmation.
 
@@ -74,9 +76,12 @@ Made by [AntonP29](https://github.com/AntonP29). Project status: `September 29, 
 - Browser-local `Previous IPAs` history with `Fully Local`, `Active`, and `Expired`
   states, app artwork, and active install QR codes retained until their links expire.
 - Local download of the signed IPA.
+- **AirDrop to iPhone** on macOS: sends the signed IPA through the system share sheet
+  without downloading it first. Shown only on Mac browsers that can share files (Safari;
+  browsers that restrict shareable file types, such as Chrome, hide it). iOS does not
+  install a received IPA by itself; open it in an on-device installer app.
 - Optional QR/direct iPhone install flow using Litterbox and Palera-generated HTTPS plists,
-  with a first-party Worker backup and measured upload progress for signed IPAs up to 100 MB through
-  the Sylva Cloudflare Worker.
+  with direct browser uploads, measured upload progress, and a first-party Worker backup.
 - Temporary hosting choices of `1h`, `12h`, `24h`, or `72h`.
 - Responsive light/dark interface, animated controls, matching favicons, an animated
   Sylva welcome mark, and locally bundled Inter variable fonts.
@@ -138,13 +143,13 @@ poll Litterbox to verify remote file availability.
 
 Temporary installation is not fully local. After confirmation:
 
-1. The already-signed IPA is uploaded over HTTPS. Signed IPAs below the 100 MB proxy
-   limit (with room for multipart overhead) are sent through
-   `https://sylvacors.antonp29.dev/litterbox`, with progress on desktop and iPhone/iPad.
-   Proxy connection failures, missing routes, size/rate
-   limits, and server errors retry once through the Worker's alternate hostname,
-   restarting the percentage bar at 0%.
-   Larger signed IPAs use the direct browser-to-Litterbox path.
+1. The already-signed IPA is uploaded over HTTPS directly from the browser to Litterbox,
+   with progress on desktop and iPhone/iPad. If that fails with a connection error,
+   timeout, rate limit, or server error, signed IPAs below the 100 MB proxy limit (with
+   room for multipart overhead) retry once through
+   `https://sylvacors.antonp29.dev/litterbox`, restarting the percentage bar at 0%.
+   Catbox backups always go through the Worker (Catbox sends no CORS headers) and retry
+   once through the Worker's alternate hostname.
 2. The original IPA, P12, provisioning profile, password, and dylibs are not uploaded.
 3. Palera generates an HTTPS Apple OTA plist containing the temporary IPA URL. If Palera
    is unavailable during preparation, Sylva uses its first-party Worker as a backup.
@@ -175,7 +180,8 @@ browser download path. The downloaded IPA is then handled like a manually select
 7. Optionally enable local certificate caching.
 8. Click `Sign IPA` and keep the tab open while the worker runs. Mobile browsers scroll
    directly to the live console before the signing worker starts.
-9. Download the signed IPA locally.
+9. Download the signed IPA locally, or on a Mac choose `AirDrop to iPhone` to send it
+   without downloading.
 10. Optionally choose `Install QR` on desktop or `Install on iPhone` on iOS, review the
     limitations, and approve temporary hosting.
 

@@ -199,6 +199,39 @@ export function saveOutput(file: OutputFile) {
   URL.revokeObjectURL(url);
 }
 
+export function outputToFile(file: OutputFile) {
+  const type = file.type && file.type !== "application/zip" ? file.type : "application/octet-stream";
+  return new File([file.data], file.name, { type });
+}
+
+// True on macOS desktop browsers (not iPadOS, which reports "Macintosh" with touch).
+export function isMacDesktopBrowser() {
+  if (typeof navigator === "undefined") return false;
+  return /Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints <= 1;
+}
+
+// The Web Share sheet on macOS lists AirDrop. Browsers that restrict shareable
+// file types (e.g. Chrome) report false here, so the option is hidden there.
+export function canShareOutput(file: OutputFile) {
+  if (typeof navigator === "undefined" || !navigator.share || !navigator.canShare) return false;
+  try {
+    return navigator.canShare({ files: [outputToFile(file)] });
+  } catch {
+    return false;
+  }
+}
+
+/** Opens the system share sheet (AirDrop on macOS). Resolves false if the user cancelled. */
+export async function shareOutput(file: OutputFile) {
+  try {
+    await navigator.share({ files: [outputToFile(file)], title: file.name });
+    return true;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") return false;
+    throw error;
+  }
+}
+
 export function splitCliArgs(input: string) {
   const args: string[] = [];
   const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
