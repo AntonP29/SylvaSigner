@@ -60,7 +60,7 @@ import {
   fetchSignedNexCerts,
   type NexCertEntry,
 } from '@/public-certs'
-import { canShareOutput, isMacDesktopBrowser, saveOutput, shareOutput, signIpa } from '@/zsign-api'
+import { canShareOutput, saveOutput, shareOutput, signIpa } from '@/zsign-api'
 import { AirDropIcon } from '@/components/airdrop-icon'
 import { sylvaProxyBaseUrl } from '@/install-api'
 import type { OutputFile, SignIpaOptions, ZsignProgress } from '@/types'
@@ -1303,7 +1303,7 @@ function SignerApp({ mobileMode = false }: { mobileMode?: boolean }) {
   const hasCache = Boolean(cachedCertInfo?.p12 || cachedCertInfo?.profiles.length || cachedCertInfo?.password)
   const firstOutput = outputs.find((output) => output.name.toLowerCase().endsWith('.ipa')) ?? outputs[0]
   const canAirDrop = React.useMemo(
-    () => Boolean(firstOutput) && isMacDesktopBrowser() && canShareOutput(firstOutput!),
+    () => Boolean(firstOutput) && canShareOutput(firstOutput!),
     [firstOutput],
   )
   const certificateBundleId = profileMetadata.find((profile) => profile.bundleId)?.bundleId
@@ -1830,7 +1830,7 @@ function SignerApp({ mobileMode = false }: { mobileMode?: boolean }) {
         ? `Shared ${firstOutput.name}. On the iPhone, accept the AirDrop and open it in your installer app.`
         : 'AirDrop share cancelled.')
     } catch (error) {
-      addLog('error', `Could not open the share sheet: ${error instanceof Error ? error.message : String(error)}`)
+      addLog('error', error instanceof Error ? error.message : String(error))
     }
   }
 

@@ -36,9 +36,10 @@ Made by [AntonP29](https://github.com/AntonP29). Project status: `December 10, 2
 
 ## What's New
 
-- **AirDrop to iPhone (macOS):** after signing, Mac browsers that can share files show an
+- **AirDrop to iPhone (Safari on macOS):** after signing, Safari shows an
   `AirDrop to iPhone` button that sends the signed IPA through the system share sheet
-  without downloading it first.
+  without downloading it first. Chromium browsers refuse to share `.ipa` files, so the
+  button is hidden there.
 - **Direct Litterbox uploads:** signed IPAs now upload straight from the browser to
   Litterbox, the same way the Litterbox website does, with the Worker kept as a one-time
   fallback. This fixes uploads failing with `HTTP 500` or `Invalid uploader` when the
@@ -94,10 +95,12 @@ Made by [AntonP29](https://github.com/AntonP29). Project status: `December 10, 2
 - Browser-local `Previous IPAs` history with `Fully Local`, `Active`, and `Expired`
   states, app artwork, and active install QR codes retained until their links expire.
 - Local download of the signed IPA.
-- **AirDrop to iPhone** on macOS: sends the signed IPA through the system share sheet
-  without downloading it first. Shown only on Mac browsers that can share files (Safari;
-  browsers that restrict shareable file types, such as Chrome, hide it). iOS does not
-  install a received IPA by itself; open it in an on-device installer app.
+- **AirDrop to iPhone** in Safari on macOS: sends the signed IPA through the system share
+  sheet without downloading it first. Chromium browsers (Chrome, Edge, Brave, Arc, Opera)
+  only let websites share images, media, text, and PDFs and refuse an `.ipa` with
+  `Permission denied`, so the button is shown only in Safari; elsewhere, download the IPA
+  and AirDrop it from Finder. iOS does not install a received IPA by itself; open it in an
+  on-device installer app.
 - Optional QR/direct iPhone install flow using Litterbox and Palera-generated HTTPS plists,
   with direct browser uploads, measured upload progress, and a first-party Worker backup.
 - Temporary hosting choices of `1h`, `12h`, `24h`, or `72h`.
@@ -198,8 +201,8 @@ browser download path. The downloaded IPA is then handled like a manually select
 7. Optionally enable local certificate caching.
 8. Click `Sign IPA` and keep the tab open while the worker runs. Mobile browsers scroll
    directly to the live console before the signing worker starts.
-9. Download the signed IPA locally, or on a Mac choose `AirDrop to iPhone` to send it
-   without downloading.
+9. Download the signed IPA locally, or in Safari on a Mac choose `AirDrop to iPhone` to
+   send it without downloading.
 10. Optionally choose `Install QR` on desktop or `Install on iPhone` on iOS, review the
     limitations, and approve temporary hosting.
 

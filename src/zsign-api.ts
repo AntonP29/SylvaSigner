@@ -204,16 +204,21 @@ export function outputToFile(file: OutputFile) {
   return new File([file.data], file.name, { type });
 }
 
-// True on macOS desktop browsers (not iPadOS, which reports "Macintosh" with touch).
-export function isMacDesktopBrowser() {
+// True only in Safari on macOS (not iPadOS, which reports "Macintosh" with touch).
+// Chromium browsers (Chrome, Edge, Brave, Arc, Opera) only share images, media, text
+// and PDFs: they reject an .ipa with "NotAllowedError: Permission denied", and their
+// canShare() does not check the file type, so they must be excluded by name.
+export function isMacSafari() {
   if (typeof navigator === "undefined") return false;
-  return /Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints <= 1;
+  const ua = navigator.userAgent;
+  return /Macintosh/i.test(ua) && navigator.maxTouchPoints <= 1 &&
+    /Version\/[\d.]+.*Safari\//.test(ua) &&
+    !/Chrome|Chromium|CriOS|Edg|OPR|Brave|Firefox|FxiOS/i.test(ua);
 }
 
-// The Web Share sheet on macOS lists AirDrop. Browsers that restrict shareable
-// file types (e.g. Chrome) report false here, so the option is hidden there.
+// The Web Share sheet on macOS lists AirDrop.
 export function canShareOutput(file: OutputFile) {
-  if (typeof navigator === "undefined" || !navigator.share || !navigator.canShare) return false;
+  if (!isMacSafari() || !navigator.share || !navigator.canShare) return false;
   try {
     return navigator.canShare({ files: [outputToFile(file)] });
   } catch {
@@ -228,6 +233,9 @@ export async function shareOutput(file: OutputFile) {
     return true;
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return false;
+    if (error instanceof DOMException && error.name === "NotAllowedError") {
+      throw new Error("This browser refused to share the IPA. Open Sylva in Safari to AirDrop it, or download the signed IPA and AirDrop it from Finder.");
+    }
     throw error;
   }
 }

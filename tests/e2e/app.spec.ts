@@ -9,6 +9,7 @@ import {
   uploadSignedIpaToLitterbox
 } from "../../src/install-api";
 import { parseNexCertsReadme } from "../../src/public-certs";
+import { canShareOutput } from "../../src/zsign-api";
 import {
   TextReader,
   Uint8ArrayReader,
@@ -1089,9 +1090,35 @@ test("uses the low-copy native zsign pipeline for mobile compatibility", async (
   expect(entries.some((entry) => entry.filename.endsWith("Info.plist"))).toBe(true);
 });
 
+const macSafariUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
+const macChromeUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+
+test("offers AirDrop only in Safari on a Mac", async () => {
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const output = { path: "/output/test.ipa", name: "test.ipa", type: "application/zip", data: new Blob(["signed"]) };
+  const check = (userAgent: string, maxTouchPoints = 0) => {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      // Chrome's canShare() accepts any file type, so it reports true here.
+      value: { userAgent, maxTouchPoints, share: async () => {}, canShare: () => true }
+    });
+    return canShareOutput(output);
+  };
+  try {
+    expect(check(macSafariUserAgent)).toBe(true);
+    expect(check(macChromeUserAgent)).toBe(false);
+    expect(check(`${macChromeUserAgent} Edg/143.0.0.0`)).toBe(false);
+    expect(check("Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0")).toBe(false);
+    expect(check(macSafariUserAgent, 5)).toBe(false); // iPadOS desktop mode
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  }
+});
+
 test.describe("AirDrop on macOS", () => {
   test.use({
-    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15",
+    userAgent: macSafariUserAgent,
     hasTouch: false
   });
 
