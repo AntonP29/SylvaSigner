@@ -78,14 +78,6 @@ async function fetchWithDeadline(endpoint: string, init: RequestInit, timeoutMs:
   }
 }
 
-function isAppleMobileBrowser() {
-  if (typeof navigator === 'undefined') return false
-  return (
-    /iPad|iPhone|iPod/i.test(navigator.userAgent) ||
-    (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
-  )
-}
-
 function uploadFormWithXhr(
   form: FormData,
   endpoint: string,
@@ -164,17 +156,36 @@ function uploadFormWithXhr(
   })
 }
 
-async function uploadFormWithFetch(form: FormData, endpoint: string, signal?: AbortSignal) {
-  const { response, text } = await fetchWithDeadline(endpoint, {
-    method: 'POST',
-    body: form,
-    signal,
-  }, directUploadTimeoutMs)
-  return {
-    ok: response.ok,
-    status: response.status,
-    text: text.trim(),
+function isRetryableStatus(status: number) {
+  return status === 0 || status === 404 || status === 413 || status === 429 || status >= 500
+}
+
+async function uploadThroughProxy(
+  form: FormData,
+  provider: UploadProvider,
+  options: UploadOptions,
+  proxyBases = [sylvaProxyBaseUrl, sylvaProxyRetryBaseUrl],
+  firstAttempt: 1 | 2 = 1,
+): Promise<UploadResponse> {
+  const hostName = provider === 'catbox' ? 'Catbox' : 'Litterbox'
+  for (const [index, baseUrl] of proxyBases.entries()) {
+    const lastAttempt = index === proxyBases.length - 1
+    options.onTransfer?.({ transport: 'proxy', attempt: index === 0 ? firstAttempt : 2, timeoutMs: uploadTimeoutMs })
+    try {
+      const response = await uploadFormWithXhr(form, `${baseUrl}/${provider}`, {
+        attachProgress: true,
+        onProgress: options.onProgress,
+        signal: options.signal,
+        errorMessage: `Could not reach the Sylva ${hostName} upload proxy.`,
+      })
+      if (!isRetryableStatus(response.status) || lastAttempt) return response
+    } catch (error) {
+      if (lastAttempt || error instanceof UploadCancelledError || options.signal?.aborted) throw error
+    }
+    options.onProgressReset?.()
+    options.onLog?.(`Retrying ${hostName} upload through Sylva's alternate Worker hostname.`)
   }
+  throw new Error(`The Sylva ${hostName} upload proxy is unavailable.`)
 }
 
 async function uploadSignedIpaForm(
@@ -183,43 +194,53 @@ async function uploadSignedIpaForm(
   provider: UploadProvider,
   options: UploadOptions,
 ): Promise<UploadResponse> {
-  const appleMobile = isAppleMobileBrowser()
-  const hostName = provider === 'catbox' ? 'Catbox' : 'Litterbox'
-  const endpoint = provider === 'catbox' ? catboxEndpoint : litterboxEndpoint
-  if (outputSize <= sylvaProxyMaxFileSize - multipartSizeAllowance) {
-    const proxyBases = [sylvaProxyBaseUrl, sylvaProxyRetryBaseUrl]
-    for (const [index, baseUrl] of proxyBases.entries()) {
-      const lastAttempt = index === proxyBases.length - 1
-      options.onTransfer?.({ transport: 'proxy', attempt: index === 0 ? 1 : 2, timeoutMs: uploadTimeoutMs })
-      try {
-        const response = await uploadFormWithXhr(form, `${baseUrl}/${provider}`, {
-          attachProgress: true,
-          onProgress: options.onProgress,
-          signal: options.signal,
-          errorMessage: `Could not reach the Sylva ${hostName} upload proxy.`,
-        })
-        const retryable = response.status === 0 || response.status === 404 ||
-          response.status === 413 || response.status === 429 || response.status >= 500
-        if (!retryable || lastAttempt) return response
-      } catch (error) {
-        if (lastAttempt || error instanceof UploadCancelledError || options.signal?.aborted) throw error
-      }
-      options.onProgressReset?.()
-      options.onLog?.(`Retrying ${hostName} upload through Sylva's alternate Worker hostname.`)
-    }
-    throw new Error(`The Sylva ${hostName} upload proxy is unavailable.`)
+  const fitsProxy = outputSize <= sylvaProxyMaxFileSize - multipartSizeAllowance
+
+  // Catbox sends no CORS headers, so only the Worker can read its response.
+  if (provider === 'catbox') {
+    if (!fitsProxy) throw new Error(catboxSizeError)
+    return uploadThroughProxy(form, provider, options)
   }
 
-  // Catbox responses require the CORS-enabled Worker; never send them directly.
-  if (provider === 'catbox') throw new Error(catboxSizeError)
-  options.onTransfer?.({ transport: 'direct', attempt: 1, timeoutMs: directUploadTimeoutMs })
-  // No upload listeners or custom headers: keep the direct Litterbox POST simple.
-  return appleMobile
-    ? uploadFormWithXhr(form, endpoint, {
-        signal: options.signal,
-        errorMessage: `Could not reach ${hostName}. Check the network or content blockers and retry, or download the signed IPA locally.`,
-      })
-    : uploadFormWithFetch(form, endpoint, options.signal)
+  // Litterbox allows CORS (including preflight), so upload from the user's own
+  // network first, like the Litterbox website does. Catbox/Litterbox throttle
+  // uploads per IP and the Worker's shared Cloudflare egress IPs are frequently
+  // refused ("Invalid uploader", firewall 403/500), so the Worker is a fallback.
+  options.onTransfer?.({ transport: 'direct', attempt: 1, timeoutMs: uploadTimeoutMs })
+  let directError: unknown
+  try {
+    const response = await uploadFormWithXhr(form, litterboxEndpoint, {
+      attachProgress: true,
+      onProgress: options.onProgress,
+      signal: options.signal,
+      errorMessage: 'Could not reach Litterbox. Check the network or content blockers and retry, or download the signed IPA locally.',
+    })
+    if (!isRetryableStatus(response.status) || !fitsProxy) return response
+  } catch (error) {
+    if (error instanceof UploadCancelledError || options.signal?.aborted || !fitsProxy) throw error
+    directError = error
+  }
+  options.onProgressReset?.()
+  options.onLog?.(directError
+    ? 'Direct Litterbox upload failed; retrying through the Sylva upload proxy.'
+    : 'Litterbox rejected the direct upload with a server error; retrying through the Sylva upload proxy.')
+  // One Worker attempt only: a failed direct upload plus two proxy attempts
+  // would send a large IPA three times.
+  return uploadThroughProxy(form, provider, options, [sylvaProxyBaseUrl], 2)
+}
+
+function hostRejectionMessage(hostName: string, response: UploadResponse) {
+  const text = response.text.trim()
+  if (/^invalid uploader/i.test(text)) {
+    return hostName === 'Catbox'
+      ? 'Catbox is refusing uploads from Sylva\'s upload server right now ("Invalid uploader": Catbox limits uploads per server IP). Turn off the permanent backup to use Litterbox, which uploads directly from your browser, or retry later.'
+      : 'Litterbox refused the upload ("Invalid uploader": Litterbox limits uploads per IP). Wait a few minutes and retry, or download the signed IPA locally.'
+  }
+  if (/^\s*<(!doctype|html)/i.test(text)) {
+    const title = text.match(/<title>([^<]*)<\/title>/i)?.[1]?.trim()
+    return `${hostName} upload failed with HTTP ${response.status}${title ? ` (${title})` : ''}. ${hostName}'s firewall blocked the request; wait a few minutes and retry, or download the signed IPA locally.`
+  }
+  return `${hostName} upload failed with HTTP ${response.status}.${text ? ` ${text.slice(0, 300)}` : ''}`
 }
 
 export async function uploadSignedIpaToLitterbox(
@@ -247,7 +268,7 @@ export async function uploadSignedIpaToLitterbox(
   const response = await uploadSignedIpaForm(form, outputSize, 'litterbox', options)
 
   if (!response.ok) {
-    throw new Error(`Litterbox upload failed with HTTP ${response.status}.${response.text ? ` ${response.text.slice(0, 300)}` : ''}`)
+    throw new Error(hostRejectionMessage('Litterbox', response))
   }
 
   if (!response.text.startsWith(litterboxHost)) {
@@ -280,7 +301,7 @@ export async function uploadSignedIpaToCatbox(
   const response = await uploadSignedIpaForm(form, outputSize, 'catbox', options)
 
   if (!response.ok) {
-    throw new Error(`Catbox upload failed with HTTP ${response.status}.${response.text ? ` ${response.text.slice(0, 300)}` : ''}`)
+    throw new Error(hostRejectionMessage('Catbox', response))
   }
 
   if (!response.text.startsWith(catboxHost)) {

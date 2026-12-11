@@ -79,6 +79,7 @@ export function InstallQrDialog({
   const [copied, setCopied] = React.useState(false)
   const [uploadProgress, setUploadProgress] = React.useState<UploadProgress | null>(null)
   const [uploadTransfer, setUploadTransfer] = React.useState<UploadTransfer | null>(null)
+  const retrying = uploadTransfer?.attempt === 2
   const uploadController = React.useRef<AbortController | null>(null)
   const busy = state === 'uploading' || state === 'preparing'
 
@@ -118,9 +119,7 @@ export function InstallQrDialog({
 
     const startTransfer = (transfer: UploadTransfer) => {
       setUploadTransfer(transfer)
-      setUploadProgress(transfer.transport === 'proxy'
-        ? { loaded: 0, total: outputSize, percent: 0 }
-        : null)
+      setUploadProgress({ loaded: 0, total: outputSize, percent: 0 })
     }
 
     try {
@@ -354,7 +353,7 @@ export function InstallQrDialog({
               >
                 <div className="mb-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
                   <span>{state === 'preparing' ? 'Preparing installation link'
-                    : uploadTransfer?.attempt === 2 ? `Retrying upload to ${useCatbox ? 'Catbox' : 'Litterbox'}`
+                    : retrying ? `Retrying upload to ${useCatbox ? 'Catbox' : 'Litterbox'}`
                     : uploadProgress?.percent === 100 ? `Waiting for ${useCatbox ? 'Catbox' : 'Litterbox'} to finish`
                     : useCatbox ? 'Backing up signed IPA to Catbox' : 'Uploading signed IPA'}</span>
                   {uploadProgress && <span>{uploadProgress.percent}%</span>}
@@ -372,7 +371,7 @@ export function InstallQrDialog({
                 </div>
                 <p className="mt-2 text-xs leading-5 text-muted-foreground">
                   {state === 'preparing' ? 'Upload complete. Preparing the installation link...'
-                    : uploadTransfer?.attempt === 2
+                    : retrying
                     ? 'The first attempt failed. Uploading the file again.'
                     : uploadProgress
                     ? uploadProgress.percent === 100

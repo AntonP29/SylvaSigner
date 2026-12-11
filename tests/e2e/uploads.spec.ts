@@ -25,6 +25,7 @@ let outcome: Outcome
 let directOutcome: Outcome
 let retryOutcome: Outcome
 let silentAbort: boolean
+let rejectionText: string
 let pendingSent: boolean
 let requests: Array<{ url: string; form: FormData; progress: boolean }>
 
@@ -33,6 +34,7 @@ test.beforeEach(() => {
   directOutcome = 200
   retryOutcome = 200
   silentAbort = false
+  rejectionText = 'Upload rejected'
   pendingSent = false
   requests = []
   Object.defineProperty(globalThis, 'navigator', {
@@ -67,7 +69,7 @@ test.beforeEach(() => {
         this.status = result
         this.responseText = result === 200
           ? `${this.url.includes('litterbox') ? litterboxHost : catboxHost}test.ipa\n`
-          : 'Upload rejected'
+          : rejectionText
         this.upload.onprogress?.({ lengthComputable: true, loaded: 4, total: 4 } as ProgressEvent)
         this.onload?.()
       })
@@ -97,11 +99,17 @@ for (const provider of ['litterbox', 'catbox'] as const) {
   const endpoint = provider === 'catbox' ? catboxEndpoint : litterboxEndpoint
   const host = provider === 'catbox' ? catboxHost : litterboxHost
   const retryEndpoint = `${sylvaProxyRetryBaseUrl}/${provider}`
+  // Litterbox uploads go direct from the browser first, then fall back to one Worker attempt.
+  // Catbox has no CORS, so it uses the Worker and then the alternate Worker hostname.
+  const firstUrl = provider === 'catbox' ? `${sylvaProxyBaseUrl}/${provider}` : endpoint
+  const secondUrl = provider === 'catbox' ? retryEndpoint : `${sylvaProxyBaseUrl}/${provider}`
+  const setFirst = (value: Outcome) => { if (provider === 'catbox') outcome = value; else directOutcome = value }
+  const setSecond = (value: Outcome) => { if (provider === 'catbox') retryOutcome = value; else outcome = value }
   const upload = (file = output, options = {}) => provider === 'catbox'
     ? uploadSignedIpaToCatbox(file, options)
     : uploadSignedIpaToLitterbox(file, '12h', options)
 
-  test(`${provider}: Safari uploads report proxy progress`, async () => {
+  test(`${provider}: Safari uploads report progress`, async () => {
     let percent = 0
     await expect(upload(output, { onProgress: (progress: { percent: number }) => { percent = progress.percent } })).resolves.toBe(`${host}test.ipa`)
     expect(requests).toHaveLength(1)
@@ -118,11 +126,11 @@ for (const provider of ['litterbox', 'catbox'] as const) {
   })
 
   for (const failure of ['network', 'timeout', 0, 404, 413, 429, 502] as const) {
-    test(`${provider}: retries proxy ${failure} with measured progress and intact multipart fields`, async () => {
-      outcome = failure
+    test(`${provider}: retries first-path ${failure} with measured progress and intact multipart fields`, async () => {
+      setFirst(failure)
       let resets = 0
       await expect(upload(output, { onProgress: () => {}, onProgressReset: () => resets++ })).resolves.toBe(`${host}test.ipa`)
-      expect(requests.map(request => request.url)).toEqual([`${sylvaProxyBaseUrl}/${provider}`, retryEndpoint])
+      expect(requests.map(request => request.url)).toEqual([firstUrl, secondUrl])
       expect(requests.map(request => request.progress)).toEqual([true, true])
       expect(requests[1].form).toBe(requests[0].form)
       expect(requests[1].form.get('reqtype')).toBe('fileupload')
@@ -136,13 +144,13 @@ for (const provider of ['litterbox', 'catbox'] as const) {
   }
 
   test(`${provider}: cancellation does not start a second upload`, async () => {
-    outcome = 'abort'
+    setFirst('abort')
     await expect(upload()).rejects.toThrow('cancelled')
     expect(requests).toHaveLength(1)
   })
 
   test(`${provider}: AbortSignal cancels an in-flight upload without fallback`, async () => {
-    outcome = 'pending'
+    setFirst('pending')
     const controller = new AbortController()
     const pending = upload(output, { signal: controller.signal })
     controller.abort()
@@ -156,11 +164,11 @@ for (const provider of ['litterbox', 'catbox'] as const) {
     Object.defineProperty(blob, 'size', { value: sylvaProxyMaxFileSize + 1 })
     await expect(upload({ ...output, data: blob })).rejects.toThrow('timed out')
     expect(requests).toHaveLength(1)
-    expect(requests[0].progress).toBe(false)
+    expect(requests[0].progress).toBe(true)
   })
 
-  test(`${provider}: stalled proxy triggers its idle deadline and falls back`, async () => {
-    outcome = 'pending'
+  test(`${provider}: stalled first upload triggers its idle deadline and falls back`, async () => {
+    setFirst('pending')
     const originalSetTimeout = globalThis.setTimeout
     globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
       if (args[1] === 120_000) args[1] = 1
@@ -168,12 +176,12 @@ for (const provider of ['litterbox', 'catbox'] as const) {
     }) as typeof setTimeout
     try {
       await expect(upload()).resolves.toBe(`${host}test.ipa`)
-      expect(requests.map(request => request.url)).toEqual([`${sylvaProxyBaseUrl}/${provider}`, retryEndpoint])
+      expect(requests.map(request => request.url)).toEqual([firstUrl, secondUrl])
     } finally { globalThis.setTimeout = originalSetTimeout }
   })
 
   test(`${provider}: 100% without a response retries even if XHR never emits abort`, async () => {
-    outcome = 'pending'
+    setFirst('pending')
     pendingSent = true
     silentAbort = true
     const originalSetTimeout = globalThis.setTimeout
@@ -185,7 +193,7 @@ for (const provider of ['litterbox', 'catbox'] as const) {
     try {
       await expect(upload(output, { onTransfer: (transfer: unknown) => transfers.push(transfer) })).resolves.toBe(`${host}test.ipa`)
       expect(transfers).toEqual([
-        { transport: 'proxy', attempt: 1, timeoutMs: 900_000 },
+        { transport: provider === 'catbox' ? 'proxy' : 'direct', attempt: 1, timeoutMs: 900_000 },
         { transport: 'proxy', attempt: 2, timeoutMs: 900_000 },
       ])
       expect(requests).toHaveLength(2)
@@ -197,19 +205,19 @@ for (const provider of ['litterbox', 'catbox'] as const) {
     silentAbort = true
     const originalSetTimeout = globalThis.setTimeout
     globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
-      if (args[1] === 300_000) args[1] = 1
+      if (args[1] === 120_000) args[1] = 1
       return originalSetTimeout(...args)
     }) as typeof setTimeout
     try {
       const blob = new Blob(['test'])
       Object.defineProperty(blob, 'size', { value: sylvaProxyMaxFileSize + 1 })
-      await expect(upload({ ...output, data: blob })).rejects.toThrow('timed out')
+      await expect(upload({ ...output, data: blob })).rejects.toThrow('stopped responding')
       expect(requests).toHaveLength(1)
     } finally { globalThis.setTimeout = originalSetTimeout }
   })
 
   test(`${provider}: cancelling a silent XHR settles immediately without retry`, async () => {
-    outcome = 'pending'
+    setFirst('pending')
     silentAbort = true
     const controller = new AbortController()
     const pending = upload(output, { signal: controller.signal })
@@ -218,9 +226,9 @@ for (const provider of ['litterbox', 'catbox'] as const) {
     expect(requests).toHaveLength(1)
   })
 
-  test(`${provider}: two stalled proxy attempts stop without a third upload`, async () => {
-    outcome = 'pending'
-    retryOutcome = 'pending'
+  test(`${provider}: two stalled attempts stop without a third upload`, async () => {
+    setFirst('pending')
+    setSecond('pending')
     pendingSent = true
     silentAbort = true
     const originalSetTimeout = globalThis.setTimeout
@@ -230,35 +238,51 @@ for (const provider of ['litterbox', 'catbox'] as const) {
     }) as typeof setTimeout
     try {
       await expect(upload()).rejects.toThrow('stopped responding')
-      expect(requests.map(request => request.url)).toEqual([`${sylvaProxyBaseUrl}/${provider}`, retryEndpoint])
+      expect(requests.map(request => request.url)).toEqual([firstUrl, secondUrl])
       expect(requests.map(request => request.progress)).toEqual([true, true])
     } finally { globalThis.setTimeout = originalSetTimeout }
   })
 
   test(`${provider}: host validation errors do not retry`, async () => {
-    outcome = 412
+    setFirst(412)
     await expect(upload()).rejects.toThrow('HTTP 412')
     await expect(upload()).rejects.toThrow('Upload rejected')
     expect(requests).toHaveLength(2)
   })
 
+  test(`${provider}: Invalid uploader explains the per-IP refusal`, async () => {
+    setFirst(412)
+    rejectionText = 'Invalid uploader'
+    await expect(upload()).rejects.toThrow(provider === 'catbox' ? 'Turn off the permanent backup to use Litterbox' : 'limits uploads per IP')
+    expect(requests).toHaveLength(1)
+  })
+
+  test(`${provider}: firewall HTML pages are summarized instead of dumped`, async () => {
+    setFirst(500)
+    setSecond(500)
+    rejectionText = '<!doctype html><html lang="en"><title>500 | Internal Server Error</title>'
+    const error = await upload().catch((e: Error) => e)
+    expect(String(error)).toContain('HTTP 500 (500 | Internal Server Error)')
+    expect(String(error)).not.toContain('<html')
+  })
+
   test(`${provider}: both paths failing surfaces a host connection error`, async () => {
-    outcome = 'network'
-    retryOutcome = 'network'
+    setFirst('network')
+    setSecond('network')
     await expect(upload()).rejects.toThrow(`Could not reach the Sylva ${provider === 'catbox' ? 'Catbox' : 'Litterbox'}`)
     expect(requests).toHaveLength(2)
   })
 
-  test(`${provider}: desktop preserves proxy progress and resets it before fallback`, async () => {
+  test(`${provider}: desktop preserves progress and resets it before fallback`, async () => {
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true, value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', maxTouchPoints: 0 },
     })
-    outcome = 502
+    setFirst(502)
     const events: string[] = []
     await upload(output, { onProgress: () => events.push('progress'), onProgressReset: () => events.push('reset') })
     expect(events).toEqual(['progress', 'reset', 'progress'])
     expect(requests.map(request => request.progress)).toEqual([true, true])
-    expect(requests[1].url).toBe(retryEndpoint)
+    expect(requests[1].url).toBe(secondUrl)
   })
 
   test(`${provider}: files at the proxy request limit leave room for multipart`, async () => {
@@ -281,18 +305,18 @@ for (const provider of ['litterbox', 'catbox'] as const) {
     expect(requests).toHaveLength(0)
   })
 
-  test(`${provider}: WebKit on iPhone recovers from an unreachable proxy`, async () => {
+  test(`${provider}: WebKit on iPhone recovers from an unreachable first upload path`, async () => {
     const browser = await webkit.launch()
     try {
       const context = await browser.newContext({ ...devices['iPhone 13'] })
       const page = await context.newPage()
       const uploadRequests: string[] = []
-      await page.route(`${sylvaProxyBaseUrl}/${provider}`, async route => {
-        uploadRequests.push(`proxy ${route.request().method()}`)
+      await page.route(firstUrl, async route => {
+        uploadRequests.push(`first ${route.request().method()}`)
         await route.abort('failed')
       })
-      await page.route(retryEndpoint, async route => {
-        uploadRequests.push(`retry ${route.request().method()}`)
+      await page.route(secondUrl, async route => {
+        uploadRequests.push(`second ${route.request().method()}`)
         await route.fulfill({
           status: 200,
           headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'text/plain' },
@@ -317,7 +341,7 @@ for (const provider of ['litterbox', 'catbox'] as const) {
         }
       }, { source, provider })
       expect(result).toBe(`${host}webkit-test.ipa`)
-      expect(uploadRequests).toEqual(['proxy POST', 'retry POST'])
+      expect(uploadRequests.filter(request => request.endsWith('POST'))).toEqual(['first POST', 'second POST'])
     } finally {
       await browser.close()
     }
